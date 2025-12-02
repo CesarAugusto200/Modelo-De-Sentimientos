@@ -12,7 +12,10 @@ import emoji
 import mysql.connector
 from collections import Counter
 from typing import Dict, Any
-
+import numpy as np
+from sklearn.cluster import KMeans
+from sklearn.preprocessing import StandardScaler
+from datetime import date, datetime
 
 # -------------------------------
 # 🔌 FUNCIÓN: conexión a MySQL
@@ -21,10 +24,9 @@ def get_db_connection():
     return mysql.connector.connect(
         host="localhost",
         user="root",
-        password="",       # ← coloca tu contraseña si aplica
-        database="Modelo"  # ← tu BD
+        password="",       
+        database="Modelo"
     )
-
 
 # -------------------------------
 # 🧠 CARGAR MODELO BETO
@@ -35,7 +37,6 @@ tokenizer = AutoTokenizer.from_pretrained(model_name)
 model = AutoModelForSequenceClassification.from_pretrained(model_name)
 model.eval()
 torch.set_grad_enabled(False)
-
 
 # -------------------------------
 # 🧼 LIMPIEZA DE TEXTO
@@ -48,7 +49,6 @@ def limpiar_texto(texto: str) -> str:
     texto = re.sub(r"[^A-Za-zÁÉÍÓÚáéíóúñÑ0-9\s!?¿.,]", " ", texto)
     texto = re.sub(r"\s+", " ", texto).strip()
     return texto
-
 
 # -------------------------------
 # 🔍 CLASIFICACIÓN
@@ -83,7 +83,6 @@ def clasificar_sentimiento(texto: str) -> Dict[str, Any]:
         }
     }
 
-
 # -------------------------------
 # 🚀 FASTAPI
 # -------------------------------
@@ -91,20 +90,18 @@ app = FastAPI()
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # producción = restringir
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-
 class ComentarioInput(BaseModel):
     texto: str
     mecanico_id: int
 
-
 # ==================================
-# 📌 1. GUARDAR COMENTARIO + MODELO
+# 1. GUARDAR COMENTARIO + MODELO
 # ==================================
 @app.post("/sentimiento")
 def endpoint_sentimiento(data: ComentarioInput):
@@ -122,7 +119,7 @@ def endpoint_sentimiento(data: ComentarioInput):
             data.texto,
             resultado["sentimiento"],
             resultado["probabilidades"][resultado["sentimiento"]],
-            0.00  # placeholder toxicidad
+            0.00
         )
         cursor.execute(sql, values)
         conn.commit()
@@ -132,9 +129,8 @@ def endpoint_sentimiento(data: ComentarioInput):
 
     return {"status": "ok", "resultado": resultado}
 
-
 # ====================================
-# 📊 2. ESTADÍSTICAS DE TODOS (ranking)
+# 2. ESTADÍSTICAS DE TODOS (ranking)
 # ====================================
 @app.get("/estadisticas")
 def obtener_estadisticas():
@@ -163,9 +159,8 @@ def obtener_estadisticas():
 
     return {"mecanicos": data}
 
-
 # ===========================================
-# 📌 3. ESTADÍSTICAS SOLO DE UN MECÁNICO
+# 3. ESTADÍSTICAS SOLO DE UN MECÁNICO
 # ===========================================
 @app.get("/estadisticas/{mecanico_id}")
 def estadisticas_mecanico(mecanico_id: int):
@@ -180,23 +175,17 @@ def estadisticas_mecanico(mecanico_id: int):
         """
         cursor.execute(sql, (mecanico_id,))
         datos = cursor.fetchall()
-
         if not datos:
             return {"mensaje": "Este mecánico aún no tiene comentarios"}
-
         estadisticas = {sent: int(count) for sent, count in datos}
     finally:
         cursor.close()
         conn.close()
 
-    return {
-        "mecanico_id": mecanico_id,
-        "estadisticas": estadisticas
-    }
-
+    return {"mecanico_id": mecanico_id, "estadisticas": estadisticas}
 
 # =======================================
-# 📌 4. DATASET PARA ENTRENAR MACHINE LEARNING
+# 4. DATASET PARA ENTRENAR MACHINE LEARNING
 # =======================================
 @app.get("/dataset-ml")
 def generar_dataset_ml():
@@ -225,16 +214,14 @@ def generar_dataset_ml():
 
     return {"dataset_para_machine_learning": data}
 
-
-# ====================================================
-# 🆕 5. 📈 ESTADÍSTICAS DETALLADAS PARA DASHBOARD
-# ====================================================
+# =======================================
+# 5. ESTADÍSTICAS DETALLADAS PARA DASHBOARD
+# =======================================
 @app.get("/estadisticas/detalladas/{mecanico_id}")
 def estadisticas_detalladas(mecanico_id: int):
     conn = get_db_connection()
     cursor = conn.cursor()
     try:
-        # 👉 METRICAS PRINCIPALES
         sql_main = """
             SELECT 
                 COUNT(*) AS total,
@@ -247,13 +234,10 @@ def estadisticas_detalladas(mecanico_id: int):
         """
         cursor.execute(sql_main, (mecanico_id,))
         main_data = cursor.fetchone()
-
         if not main_data or main_data[0] == 0:
             return {"mecanico_id": mecanico_id, "total_comentarios": 0}
-
         total, promedio, positivos, neutrales, negativos = main_data
 
-        # 👉 COMENTARIOS RECIENTES
         cursor.execute("""
             SELECT texto, sentimiento, puntuacion_sentimiento 
             FROM comentarios
@@ -262,23 +246,18 @@ def estadisticas_detalladas(mecanico_id: int):
         """, (mecanico_id,))
         recientes_rows = cursor.fetchall()
         recientes = [
-            {"texto": r[0], "sentimiento": r[1], "puntuacion": float(r[2])}
+            {"texto": r[0], "sentimiento": r[1], "puntuacion": float(r[2]) if r[2] else 0.0}
             for r in recientes_rows
         ]
 
-        # 👉 FRECUENCIA DE PALABRAS
         cursor.execute("SELECT texto FROM comentarios WHERE mecanico_id = %s", (mecanico_id,))
         textos = [row[0] for row in cursor.fetchall() if row[0]]
-
         palabras_raw = " ".join(textos).lower()
         palabras_raw = re.sub(r"[^a-záéíóúñ0-9\s]", " ", palabras_raw)
         palabras = palabras_raw.split()
-
         STOPWORDS = {"el", "la", "los", "las", "de", "y", "con", "por", "para", "que", "muy", "una", "este"}
         palabras_filtradas = [p for p in palabras if p not in STOPWORDS and len(p) > 3]
-        palabras_frecuentes = Counter(palabras_filtradas).most_common(5)
-        palabras_mas_frecuentes = [{"palabra": w, "count": c} for w, c in palabras_frecuentes]
-
+        palabras_mas_frecuentes = [{"palabra": w, "count": c} for w, c in Counter(palabras_filtradas).most_common(5)]
     finally:
         cursor.close()
         conn.close()
@@ -286,7 +265,7 @@ def estadisticas_detalladas(mecanico_id: int):
     return {
         "mecanico_id": mecanico_id,
         "total_comentarios": int(total),
-        "promedio_sentimiento": float(promedio) if promedio is not None else 0.0,
+        "promedio_sentimiento": float(promedio) if promedio else 0.0,
         "positivos": int(positivos),
         "neutrales": int(neutrales),
         "negativos": int(negativos),
@@ -294,6 +273,113 @@ def estadisticas_detalladas(mecanico_id: int):
         "palabras_mas_frecuentes": palabras_mas_frecuentes
     }
 
+# =======================================
+# 6. CLUSTERING CON HISTORIAL
+# =======================================
+@app.get("/clustering")
+def clustering_mecanicos():
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+            SELECT 
+                m.id AS mecanico_id,
+                m.nombre,
+                COUNT(c.id) AS total,
+                SUM(CASE WHEN c.sentimiento = 'positivo' THEN 1 ELSE 0 END) AS pos,
+                SUM(CASE WHEN c.sentimiento = 'neutral' THEN 1 ELSE 0 END) AS neu,
+                SUM(CASE WHEN c.sentimiento = 'negativo' THEN 1 ELSE 0 END) AS neg,
+                AVG(c.puntuacion_sentimiento) AS prom
+            FROM mecanicos m
+            LEFT JOIN comentarios c ON m.id = c.mecanico_id
+            GROUP BY m.id
+        """)
+        rows = cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
+
+    if not rows:
+        return {"mensaje": "No hay datos para clustering"}
+
+    datos_np = np.array([[r[2], r[3], r[4], r[5], r[6] if r[6] else 0] for r in rows])
+    scaler = StandardScaler()
+    datos_np_scaled = scaler.fit_transform(datos_np)
+
+    k = 3
+    modelo = KMeans(n_clusters=k, random_state=42)
+    clusters = modelo.fit_predict(datos_np_scaled)
+
+    mec = []
+    for idx, r in enumerate(rows):
+        mec.append({
+            "mecanico_id": r[0],
+            "nombre": r[1],
+            "total": int(r[2]),
+            "positivos": int(r[3]),
+            "neutrales": int(r[4]),
+            "negativos": int(r[5]),
+            "promedio": float(r[6] if r[6] else 0),
+            "cluster": int(clusters[idx])
+        })
+
+    cluster_promedios = {i: np.mean([mec[j]["promedio"] for j in range(len(mec)) if mec[j]["cluster"] == i]) for i in range(k)}
+    clusters_ordenados = sorted(cluster_promedios, key=lambda x: cluster_promedios[x], reverse=True)
+    etiquetas = ["⚙️ Calidad Alta", "🟧 Calidad Media", "🔴 Calidad Baja"]
+    cluster_map = {clusters_ordenados[i]: etiquetas[i] for i in range(k)}
+
+    hoy = date.today()
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        for m in mec:
+            m["calidad"] = cluster_map[m["cluster"]]
+            cursor.execute("""
+                INSERT INTO historial_clusters (mecanico_id, fecha, promedio_sentimiento, cluster)
+                VALUES (%s, %s, %s, %s)
+            """, (m["mecanico_id"], hoy, m["promedio"], m["cluster"]))
+        conn.commit()
+    finally:
+        cursor.close()
+        conn.close()
+
+    return {
+        "clusters": mec,
+        "descripcion_clusters": {
+            "⚙️ Calidad Alta": "Mecánicos con mejor promedio de satisfacción",
+            "🟧 Calidad Media": "Mecánicos con promedio intermedio",
+            "🔴 Calidad Baja": "Mecánicos con menor promedio de satisfacción"
+        }
+    }
+
+# =======================================
+# 7. EVOLUCIÓN DE UN MECÁNICO
+# =======================================
+@app.get("/evolucion/{mecanico_id}")
+def evolucion_mecanico(mecanico_id: int):
+    conn = get_db_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+            SELECT fecha, promedio_sentimiento, cluster
+            FROM historial_clusters
+            WHERE mecanico_id = %s
+            ORDER BY fecha ASC
+        """, (mecanico_id,))
+        rows = cursor.fetchall()
+
+        if not rows:
+            return {"mensaje": "No hay historial para este mecánico"}
+
+        historial = [
+            {"fecha": r[0].strftime("%Y-%m-%d"), "promedio_sentimiento": float(r[1]), "cluster": int(r[2])}
+            for r in rows
+        ]
+    finally:
+        cursor.close()
+        conn.close()
+
+    return {"mecanico_id": mecanico_id, "historial": historial}
 
 # ============================
 # ▶ EJECUCIÓN LOCAL
